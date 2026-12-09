@@ -65,7 +65,7 @@ Items deleted during the period are taken from the recycle bin (the `Archive` ta
 
 - **Page.** Any item with a layout (`__Renderings` or `__Final Renderings`), including a layout from standard values.
 - **Component.** An item without a layout that a page uses as a rendering datasource. The script looks it up in the Links database and keeps references from layout fields in the same language. A shared component counts once for every page that uses it.
-- **Local datasource.** If no layout references the item, the script credits the nearest page above it in the tree, which is where local `Data` folders usually live.
+- **Items under a page.** Some items are on a page without any link to them, for example the entries of an accordion, tabs or a slider that the rendering reads as child items of its datasource. If no layout references an item, the script credits the nearest page above it in the tree. Without this, those edits would count as shared content. The cost is that an unused item left in a page's data folder also counts for that page, which is rare because nobody approves versions of items they don't use.
 - **Shared content or media.** If neither applies, the item gets its own row.
 
 ## The columns
