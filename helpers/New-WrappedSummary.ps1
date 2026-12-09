@@ -13,8 +13,8 @@
       - wrapped.xlsx        all tables as sheets, only if the ImportExcel module is installed
 
     Runs on your own machine in Windows PowerShell 5.1 or PowerShell 7, not in Sitecore.
-    CSV files work everywhere. Excel (.xlsx) files need the ImportExcel module:
-        Install-Module ImportExcel -Scope CurrentUser
+    Reads .xlsx and .csv files without Excel or extra modules, also while the file is open in Excel.
+    Started without parameters, it asks for the files in a dialog and works out which export is which.
 
 .PARAMETER PagesFile
     Export of the "One row per page" report (.csv or .xlsx).
@@ -42,6 +42,10 @@
     Replace editor names with "Editor A", "Editor B" and so on, ranked by approvals.
 
 .EXAMPLE
+    .\New-WrappedSummary.ps1
+    Without parameters, a file dialog asks for the exports. Pick one, two or all three at once.
+
+.EXAMPLE
     .\New-WrappedSummary.ps1 -PagesFile pages.csv -EditorsFile editors.csv -LogFile log.csv -Anonymize
 #>
 [CmdletBinding()]
@@ -58,26 +62,133 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if (-not $PagesFile -and -not $EditorsFile -and -not $LogFile) {
-    throw "Give at least one export: -PagesFile, -EditorsFile or -LogFile."
-}
-
-$hasImportExcel = [bool](Get-Module -ListAvailable -Name ImportExcel)
-
 # --- Reading the exports ---------------------------------------------------------
 
-function Import-ReportFile {
-    param([string]$path)
-    if (-not (Test-Path -LiteralPath $path)) { throw "File not found: $path" }
-    $extension = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
+function Read-ZipEntryText {
+    param($zip, [string]$name)
+    $entry = $zip.GetEntry($name)
+    if (-not $entry) { return $null }
+    $reader = New-Object System.IO.StreamReader($entry.Open())
+    try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+}
 
-    if ($extension -eq ".xlsx") {
-        if (-not $hasImportExcel) {
-            throw "$path is an Excel file. Install the ImportExcel module (Install-Module ImportExcel -Scope CurrentUser) or export the report as CSV."
-        }
-        return @(Import-Excel -Path $path)
+function Get-ColumnIndex {
+    # "C12" -> 2 (zero-based)
+    param([string]$cellReference)
+    $index = 0
+    foreach ($char in $cellReference.ToCharArray()) {
+        if ($char -lt 'A' -or $char -gt 'Z') { break }
+        $index = $index * 26 + ([int]$char - [int][char]'A' + 1)
     }
+    return $index - 1
+}
 
+function Read-XlsxSheet {
+    # Returns the cells of one sheet as a list of string arrays, one per row.
+    param($zip, [string]$sheetPath, [string[]]$sharedStrings)
+    $entry = $zip.GetEntry($sheetPath)
+    if (-not $entry) { return ,@() }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $xml = [System.Xml.XmlReader]::Create($entry.Open())
+    try {
+        $cells = $null; $column = 0; $type = ""; $value = $null; $inValue = $false
+        while ($xml.Read()) {
+            if ($xml.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+                switch ($xml.LocalName) {
+                    "row" { $cells = New-Object System.Collections.Generic.List[string]; $column = 0 }
+                    "c" {
+                        $reference = $xml.GetAttribute("r")
+                        if ($reference) { $column = Get-ColumnIndex $reference }
+                        $type = $xml.GetAttribute("t"); $value = $null
+                        if ($xml.IsEmptyElement) { $column++ }
+                    }
+                    "v" { $inValue = $true }
+                    "t" { $inValue = $true }
+                }
+            }
+            elseif ($xml.NodeType -eq [System.Xml.XmlNodeType]::Text -or $xml.NodeType -eq [System.Xml.XmlNodeType]::CDATA) {
+                if ($inValue) { $value = "$value" + $xml.Value }
+            }
+            elseif ($xml.NodeType -eq [System.Xml.XmlNodeType]::EndElement) {
+                switch ($xml.LocalName) {
+                    "v" { $inValue = $false }
+                    "t" { $inValue = $false }
+                    "c" {
+                        if ($type -eq "s" -and $null -ne $value) { $value = $sharedStrings[[int]$value] }
+                        while ($cells.Count -le $column) { $cells.Add("") }
+                        $cells[$column] = "$value"
+                        $column++
+                    }
+                    "row" { $rows.Add($cells.ToArray()) }
+                }
+            }
+        }
+    }
+    finally { $xml.Dispose() }
+    return ,$rows
+}
+
+function Read-XlsxFile {
+    # Reads every sheet of an .xlsx file without Excel or extra modules.
+    # Returns one entry per sheet: @{ Name = ...; Rows = <objects with the header row as property names> }
+    param([string]$path)
+    Add-Type -AssemblyName System.IO.Compression
+    # Share access, so a file that is still open in Excel can be read too.
+    $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Read)
+    try {
+        $sharedStrings = @()
+        $sharedXml = Read-ZipEntryText $zip "xl/sharedStrings.xml"
+        if ($sharedXml) {
+            $doc = New-Object System.Xml.XmlDocument
+            $doc.LoadXml($sharedXml)
+            $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+            $ns.AddNamespace("x", "http://schemas.openxmlformats.org/spreadsheetml/2006/main")
+            $sharedStrings = @($doc.SelectNodes("//x:si", $ns) | ForEach-Object {
+                # Plain and formatted text, without the phonetic hints (rPh).
+                ($_.SelectNodes("x:t | x:r/x:t", $ns) | ForEach-Object { $_.InnerText }) -join ""
+            })
+        }
+
+        $workbook = New-Object System.Xml.XmlDocument
+        $workbook.LoadXml((Read-ZipEntryText $zip "xl/workbook.xml"))
+        $relations = New-Object System.Xml.XmlDocument
+        $relations.LoadXml((Read-ZipEntryText $zip "xl/_rels/workbook.xml.rels"))
+        $targets = @{}
+        foreach ($relation in $relations.DocumentElement.ChildNodes) { $targets[$relation.GetAttribute("Id")] = $relation.GetAttribute("Target") }
+
+        $sheets = @()
+        foreach ($sheet in $workbook.GetElementsByTagName("sheet")) {
+            $relationId = $sheet.GetAttribute("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
+            $target = $targets[$relationId]
+            if (-not $target) { continue }
+            $sheetPath = if ($target.StartsWith("/")) { $target.TrimStart("/") } else { "xl/" + $target }
+
+            $cells = Read-XlsxSheet $zip $sheetPath $sharedStrings
+            if ($cells.Count -lt 2) { continue }
+            $header = @($cells[0] | ForEach-Object { $_.Trim() })
+            for ($i = 0; $i -lt $header.Count; $i++) { if (-not $header[$i]) { $header[$i] = "Column $($i + 1)" } }
+
+            $rows = New-Object System.Collections.Generic.List[object]
+            for ($r = 1; $r -lt $cells.Count; $r++) {
+                $line = $cells[$r]
+                if (-not ($line | Where-Object { $_ -ne "" })) { continue }
+                $record = [ordered]@{}
+                for ($i = 0; $i -lt $header.Count; $i++) {
+                    if ($record.Contains($header[$i])) { continue }
+                    $record[$header[$i]] = if ($i -lt $line.Count) { $line[$i] } else { "" }
+                }
+                $rows.Add([pscustomobject]$record)
+            }
+            $sheets += @{ Name = $sheet.GetAttribute("name"); Rows = $rows.ToArray() }
+        }
+        return $sheets
+    }
+    finally { $zip.Dispose(); $stream.Dispose() }
+}
+
+function Read-CsvFile {
+    param([string]$path)
     # Detect the delimiter from the header line: comma, semicolon or tab.
     $header = Get-Content -LiteralPath $path -TotalCount 1
     $delimiter = ","
@@ -86,8 +197,124 @@ function Import-ReportFile {
         $count = ($header.ToCharArray() | Where-Object { $_ -eq $candidate }).Count
         if ($count -gt $bestCount) { $delimiter = $candidate; $bestCount = $count }
     }
-    return @(Import-Csv -LiteralPath $path -Delimiter $delimiter)
+    return @{ Name = Split-Path $path -Leaf; Rows = @(Import-Csv -LiteralPath $path -Delimiter $delimiter) }
 }
+
+function Read-ReportFile {
+    # Returns the tables in a file: one for CSV, one per sheet for Excel.
+    param([string]$path)
+    if (-not (Test-Path -LiteralPath $path)) { throw "File not found: $path" }
+    $extension = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($extension -eq ".xlsx") { return Read-XlsxFile $path }
+    if ($extension -eq ".xls") { throw "$path is an old .xls file. Save it as .xlsx or .csv in Excel." }
+    return Read-CsvFile $path
+}
+
+$requiredColumns = @{
+    Pages   = @("Page", "Language", "Status", "Approved changes", "Page edits", "Component edits", "Path")
+    Editors = @("Editor", "Approved changes", "Page edits", "Component edits", "Pages touched")
+    Log     = @("Date", "Language", "Change", "Page", "Editor")
+}
+$viewNames = @{ Pages = "One row per page"; Editors = "One row per editor"; Log = "One row per approval" }
+
+function Get-ReportKind {
+    # Works out which view of the Sitecore report a table comes from, by its columns.
+    param([object[]]$rows)
+    if ($rows.Count -eq 0) { return $null }
+    $names = @($rows[0].PSObject.Properties.Name)
+    foreach ($kind in "Editors", "Log", "Pages") {
+        if (-not ($requiredColumns[$kind] | Where-Object { $names -notcontains $_ })) { return $kind }
+    }
+    return $null
+}
+
+function Import-ReportFile {
+    # Reads a file given as a parameter. Picks the sheet that matches the expected view.
+    param([string]$path, [string]$kind)
+    $tables = @(Read-ReportFile $path)
+    $match = $tables | Where-Object { (Get-ReportKind $_.Rows) -eq $kind } | Select-Object -First 1
+    if ($match) { return $match.Rows }
+    $columns = if ($tables.Count -gt 0) { @($tables[0].Rows | Select-Object -First 1 | ForEach-Object { $_.PSObject.Properties.Name }) } else { @() }
+    $missing = @($requiredColumns[$kind] | Where-Object { $columns -notcontains $_ })
+    throw "$(Split-Path $path -Leaf) is not an export of '$($viewNames[$kind])'. Missing columns: $($missing -join ', ')."
+}
+
+# --- Asking for the files when none were given -----------------------------------
+
+function Select-ReportFiles {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialog = New-Object System.Windows.Forms.OpenFileDialog
+        $dialog.Title = "Pick the exports of the Content wrapped report (Ctrl+click to pick several)"
+        $dialog.Filter = "Excel or CSV (*.xlsx;*.csv)|*.xlsx;*.csv|All files (*.*)|*.*"
+        $dialog.Multiselect = $true
+        $dialog.InitialDirectory = Join-Path ([Environment]::GetFolderPath("UserProfile")) "Downloads"
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { return $dialog.FileNames }
+        return @()
+    }
+    catch {
+        # No file dialog available (for example PowerShell on Linux or macOS): ask in the console.
+        $paths = @()
+        while ($true) {
+            $answer = (Read-Host "Path to an export (Enter when done)").Trim('"', "'", " ")
+            if (-not $answer) { break }
+            $paths += $answer
+        }
+        return $paths
+    }
+}
+
+$pages = @(); $editors = @(); $log = @()
+$interactive = -not $PagesFile -and -not $EditorsFile -and -not $LogFile
+
+if ($interactive) {
+    Write-Host ""
+    Write-Host "This script needs the exports of the Content wrapped report from Sitecore."
+    Write-Host "In Sitecore, run the report once per view and export each result to Excel or CSV:"
+    Write-Host "  - One row per page       (top pages, new pages)"
+    Write-Host "  - One row per editor     (top editors)"
+    Write-Host "  - One row per approval   (totals, busiest month, weekday and hour)"
+    Write-Host "One export is enough to start. More exports give more figures."
+    Write-Host "In the next window, pick all of them at once (Ctrl+click). The script works out which file is which."
+    Write-Host ""
+
+    foreach ($path in @(Select-ReportFiles)) {
+        $found = $false
+        foreach ($table in @(Read-ReportFile $path)) {
+            $kind = Get-ReportKind $table.Rows
+            if (-not $kind) { continue }
+            $found = $true
+            if ((Get-Variable "${kind}File" -ValueOnly)) {
+                Write-Warning "$(Split-Path $path -Leaf), sheet '$($table.Name)': another '$($viewNames[$kind])' table. Using the first one."
+                continue
+            }
+            Set-Variable "${kind}File" $path
+            switch ($kind) { "Pages" { $pages = $table.Rows } "Editors" { $editors = $table.Rows } "Log" { $log = $table.Rows } }
+            Write-Host "  $(Split-Path $path -Leaf): $($viewNames[$kind]), $($table.Rows.Count) rows"
+        }
+        if (-not $found) { Write-Warning "$(Split-Path $path -Leaf) doesn't look like an export of the Content wrapped report. Skipped." }
+    }
+
+    if (-not $PagesFile -and -not $EditorsFile -and -not $LogFile) {
+        Write-Host "No export picked, nothing to do."
+        Read-Host "Press Enter to close" | Out-Null
+        return
+    }
+    if (-not $PSBoundParameters.ContainsKey("Anonymize")) {
+        $Anonymize = (Read-Host "Replace editor names with Editor A, Editor B and so on? (y/n)") -match '^(y|j)'
+    }
+    if (-not $PSBoundParameters.ContainsKey("OutputFolder")) {
+        $firstFile = @($PagesFile, $EditorsFile, $LogFile) | Where-Object { $_ } | Select-Object -First 1
+        $OutputFolder = Join-Path (Split-Path $firstFile -Parent) "wrapped-output"
+    }
+}
+else {
+    if ($PagesFile)   { $pages   = @(Import-ReportFile $PagesFile "Pages") }
+    if ($EditorsFile) { $editors = @(Import-ReportFile $EditorsFile "Editors") }
+    if ($LogFile)     { $log     = @(Import-ReportFile $LogFile "Log") }
+}
+
+$hasImportExcel = [bool](Get-Module -ListAvailable -Name ImportExcel)
 
 function Get-Number {
     param($value)
@@ -109,30 +336,12 @@ function ConvertTo-DateValue {
     $formats = [string[]]@("yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "dd.MM.yyyy HH:mm", "dd.MM.yyyy", "M/d/yyyy H:mm", "M/d/yyyy h:mm tt", "M/d/yyyy")
     $parsed = [datetime]::MinValue
     if ([datetime]::TryParseExact($text, $formats, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) { return $parsed }
-    if ([datetime]::TryParse($text, [ref]$parsed)) { return $parsed }
-    # Excel serial number
+    # Excel serial number, as in a file saved again from Excel
     $serial = 0.0
-    if ([double]::TryParse($text, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$serial)) { return [datetime]::FromOADate($serial) }
+    if ([double]::TryParse($text, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$serial) -and $serial -gt 1 -and $serial -lt 2958465) { return [datetime]::FromOADate($serial) }
+    if ([datetime]::TryParse($text, [ref]$parsed)) { return $parsed }
     return $null
 }
-
-function Assert-Columns {
-    param([object[]]$rows, [string[]]$columns, [string]$fileLabel)
-    if ($rows.Count -eq 0) { throw "$fileLabel has no rows." }
-    $names = @($rows[0].PSObject.Properties.Name)
-    $missing = @($columns | Where-Object { $names -notcontains $_ })
-    if ($missing.Count -gt 0) {
-        throw "$fileLabel is missing the columns: $($missing -join ', '). Is it the right export?"
-    }
-}
-
-$pages   = if ($PagesFile)   { Import-ReportFile $PagesFile }   else { @() }
-$editors = if ($EditorsFile) { Import-ReportFile $EditorsFile } else { @() }
-$log     = if ($LogFile)     { Import-ReportFile $LogFile }     else { @() }
-
-if ($PagesFile)   { Assert-Columns $pages   @("Page", "Language", "Status", "Approved changes", "Page edits", "Component edits", "Path") "The pages export" }
-if ($EditorsFile) { Assert-Columns $editors @("Editor", "Approved changes", "Page edits", "Component edits", "Pages touched") "The editors export" }
-if ($LogFile)     { Assert-Columns $log     @("Date", "Language", "Change", "Page", "Editor") "The approval log export" }
 
 # --- Editor names (optionally anonymised) ----------------------------------------
 
@@ -394,5 +603,9 @@ if ($topEditorRows.Count -gt 0) {
     $topEditorRows | Format-Table -AutoSize | Out-String -Width 200
 }
 "Results written to $outputPath"
-if (-not $hasImportExcel) { "Tip: install the ImportExcel module to also get wrapped.xlsx (Install-Module ImportExcel -Scope CurrentUser)." }
-if (-not $LogFile) { "Tip: add -LogFile with the 'One row per approval' export for totals and timing." }
+if (-not $LogFile) { "Tip: add the 'One row per approval' export (-LogFile) for totals and timing." }
+
+if ($interactive) {
+    if ($IsWindows -or $PSVersionTable.PSVersion.Major -le 5) { Invoke-Item -LiteralPath $outputPath }
+    Read-Host "Press Enter to close"
+}

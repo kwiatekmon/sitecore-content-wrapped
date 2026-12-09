@@ -2,17 +2,21 @@
 
 The Sitecore report gives you raw data. A list of 2,000 pages in Excel isn't a Wrapped yet, so this guide shows how to turn the exports into the handful of numbers people remember: the top pages, the busiest editors, the busiest month.
 
-## 1. Export the three reports
+## 1. Export the reports you need
 
-Run `content-wrapped.ps1` three times with the same dates and root path, once per report type. In each list view, click the **CSV** or **Excel** export button in the ribbon.
+Run `content-wrapped.ps1` once per report type you want, with the same dates and root path each time. In the list view, click the **CSV** or **Excel** export button in the ribbon. Excel (.xlsx) and CSV both work, and the file names don't matter.
 
-| Report | Gives you | Save it as, for example |
-|---|---|---|
-| One row per page | Changes per page and language, new vs updated pages | `pages.csv` |
-| One row per editor | Changes, pages touched and busiest month per editor | `editors.csv` |
-| One row per approval | Every approval with date and time | `log.csv` |
+One export is enough to start. Each one adds figures:
 
-CSV is the safest choice. Excel files work too if you install the ImportExcel module (see below).
+| Report | Gives you |
+|---|---|
+| One row per page | Top pages, pages changed, new pages, pages per language |
+| One row per approval | Totals, busiest month, weekday and hour, latest approval, top editors |
+| One row per editor | Top editors with page and component edits, pages touched and active days |
+
+For a "top pages" story, export the page view. For a "when and who" story, export the approval log. The editor view adds detail to the editor ranking.
+
+The reports have no language setting. They include every language that has approvals in the period. To look at one language only, filter the Language column in Excel and save the file before you go on.
 
 ## 2. What you can calculate
 
@@ -38,7 +42,17 @@ CSV is the safest choice. Excel files work too if you install the ImportExcel mo
 
 ## 4. Option A: the helper script
 
-`helpers/New-WrappedSummary.ps1` reads the exports and calculates everything in the table above. It runs on your own machine, not in Sitecore, in Windows PowerShell 5.1 or PowerShell 7.
+`helpers/New-WrappedSummary.ps1` reads the exports and calculates everything in the table above. It runs on your own machine, not in Sitecore, in Windows PowerShell 5.1 or PowerShell 7. You don't need to edit the script.
+
+The easiest way is to start it without parameters, or right-click it and choose **Run with PowerShell**:
+
+```powershell
+.\helpers\New-WrappedSummary.ps1
+```
+
+The console first lists the three exports it can use. Then a file dialog opens. Pick one, two or all three files at once (Ctrl+click). The script works out from the columns which export is which, so the file names don't matter. It then asks whether to anonymise the editor names. It writes the results to a `wrapped-output` folder next to the first file you picked and opens that folder at the end. On Linux or macOS, where there's no file dialog, it asks for the paths in the console.
+
+To run it without questions, for example a second time with the same files, give the files as parameters:
 
 ```powershell
 .\helpers\New-WrappedSummary.ps1 `
@@ -53,7 +67,7 @@ Every file is optional, but you need at least one. The more you give it, the mor
 | Parameter | What it does |
 |---|---|
 | `-PagesFile`, `-EditorsFile`, `-LogFile` | The exports, as .csv (comma, semicolon or tab) or .xlsx. |
-| `-OutputFolder` | Where the results go. Default `.\wrapped-output`. |
+| `-OutputFolder` | Where the results go. Default `.\wrapped-output`, or next to the first picked file when the dialogs ask for the files. |
 | `-Top` | How many pages to rank. Default 10. |
 | `-TopEditors` | How many editors to rank. Default 5. |
 | `-PerLanguage` | Rank each language version separately instead of adding the languages up. |
@@ -70,13 +84,13 @@ It writes these files into the output folder:
 | `wrapped-summary.md` | All of the above in one readable file. |
 | `wrapped.xlsx` | All tables as sheets, if the ImportExcel module is installed. |
 
-To read and write Excel files, install the ImportExcel module once:
+The script reads .xlsx files itself, without Excel or extra modules, also while the file is open in Excel. Only the optional `wrapped.xlsx` output needs the free ImportExcel module (Apache 2.0 license). Install it once if you want that file:
 
 ```powershell
 Install-Module ImportExcel -Scope CurrentUser
 ```
 
-If Windows blocks the script because it was downloaded, run `Unblock-File .\helpers\New-WrappedSummary.ps1` first.
+If Windows blocks the script because it was downloaded, run `Unblock-File .\helpers\New-WrappedSummary.ps1` first. If it still refuses to run, start it with `powershell -ExecutionPolicy Bypass -File .\helpers\New-WrappedSummary.ps1`.
 
 ## 5. Option B: Excel only
 
