@@ -114,7 +114,7 @@ Before you show the numbers, ask the team whether they're happy to see their nam
 
 ## Your data stays yours
 
-The Sitecore script only reads from the master database and changes nothing. The helper script runs on your own machine and sends nothing anywhere. If you use an AI assistant for slides, give it the anonymised `wrapped-summary.md`, not the raw exports, and check your company's AI policy first.
+The Sitecore script only reads from the master database and changes nothing. The helper script runs on your own machine and sends nothing anywhere. If you'd like to hand the data over to an AI agent, first make sure there is no sensitive data in the export, such as editor names or paths of unpublished pages. The safest choice is the anonymised `wrapped-summary.md` instead of the raw exports. Check your company's AI policy first.
 
 ## How this was made
 

@@ -89,6 +89,8 @@ Open the exports in Excel and use:
 
 ## 6. Option C: an AI assistant
 
+If you'd like to hand the data over to an AI agent, first make sure there is no sensitive data in the export. Editor names, page paths of unpublished pages and work times can all be personal or confidential. Remove or anonymise those columns, or use the anonymised `wrapped-summary.md` instead, and follow your company's AI policy.
+
 You can attach the exports to an AI assistant and ask for the figures. That's quick, but language models sometimes miscount large tables. Ask it to show how it calculated each number, and compare the totals with `key-figures.csv` or with Excel before you publish anything.
 
 A good shortcut is to give the assistant `wrapped-summary.md` instead of the raw exports. The numbers in it are already calculated, so the assistant only has to design the slides.
