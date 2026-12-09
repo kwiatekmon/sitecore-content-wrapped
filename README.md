@@ -95,13 +95,11 @@ Pages count once per language. A page in English and German appears twice.
 
 ## Turning it into a Wrapped
 
-From the three reports you get, for example:
+The exports are raw data. To get the numbers for your slides, such as the top 10 pages, the top 5 editors, the busiest month and the latest approval at night, follow [Working with the data](docs/working-with-the-data.md). It explains what you can calculate, the traps to avoid, and three ways to do it:
 
-- the most edited page: the first row of the page report;
-- the top 10 pages by approved changes;
-- the most active editor: the first row of the editor report;
-- the busiest month: shown in the summary above the list;
-- how many pages went live this year: rows with Status New.
+- the helper script `helpers/New-WrappedSummary.ps1`, which reads the exports and writes the key figures, rankings and a summary file;
+- Excel only, with sorting, a PivotTable and COUNTIF;
+- an AI assistant, with a check of its numbers.
 
 Before you show the numbers, ask the team whether they're happy to see their names on a slide.
 
