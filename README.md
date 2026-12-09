@@ -112,6 +112,16 @@ Before you show the numbers, ask the team whether they're happy to see their nam
 - **Indirect references aren't followed.** If a teaser is only selected in another component's multilist field and not in any layout, its changes don't count for the page that shows it.
 - **Dates use the server's settings.** On the XM Cloud environment we tested, dates came back in US format (month first).
 
+## Your data stays yours
+
+The Sitecore script only reads from the master database and changes nothing. The helper script runs on your own machine and sends nothing anywhere. If you use an AI assistant for slides, give it the anonymised `wrapped-summary.md`, not the raw exports, and check your company's AI policy first.
+
+## How this was made
+
+I wrote the scripts together with Claude Code and tested them on a real Sitecore project. That project's data isn't in this repository: all numbers in the docs are made up.
+
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Provided as is: test it on a non-production environment first.
+
+Not affiliated with Sitecore or Spotify.
